@@ -654,11 +654,12 @@ function seedPosts(){
    {id:'p6',by:'u',name:'たくみ',at:H(13,0),text:'光るブレスレット買った！ SKY STAGEで振るぞ',img:'a8',tags:['a8','g1']},
    {id:'p4',by:'a12',at:H(11,55),text:'森のステージ、木陰で涼しいです。12時からゆるっとはじめます。',img:'a12'}];
 }
+const SYNC_DEFAULT=''; // ここにApps ScriptのID（/s/と/execの間）を入れると、URLだけで全員がつながります
 let S;try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
 if(!S||S.v!==1)S=initState();
 setTimeout(()=>{ensureSL();save()},0);
 const BC=('BroadcastChannel' in window)?new BroadcastChannel('soyokaze-demo'):null;
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}if(BC)BC.postMessage(S);if(typeof checkPops==='function')checkPops()}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}if(BC)BC.postMessage(S);if(typeof checkPops==='function')checkPops();if(SY.api&&SY.ready)syKick(400)}
 if(BC)BC.onmessage=e=>{S=e.data;renderAll();if(typeof checkPops==='function')checkPops()};
 function commit(){save();renderAll()}
 
@@ -902,8 +903,85 @@ function delBtn(key,act,attrs,app){const sm=app?'btn sm':'abtn';
   return UI.cfm===key?`<button class="${sm} danger" data-act="${act}" ${attrs}>本当に削除する</button><button class="${sm} ${app?'out':'o'}" data-act="cfmCancel">やめる</button>`:`<button class="${sm} ${app?'out':'o'}" data-act="cfmAsk" data-k="${key}">削除</button>`}
 function cfmRender(){if(UI.am)renderAM();forceAdmin()}
 
+/* ===================== みんなのスマホで同期（Googleスプレッドシート） ===================== */
+// 共有するもの：進行・時刻・お知らせ・投稿・バナー・Q&A・グッズ在庫・セトリ・写真・応援・ポップアップ など
+// 端末ごとのもの：推し・お気に入り・スタンプ・ポイント・いいね・アンケート回答・欲しいものリスト など
+const SH_WHOLE=['clock','delays','override','hidden','modOk','notices','pending','extraShops','banners','autoBn','faq','gstock','gcrowd','svAsk'];
+const SH_COLL={post:'posts',don:'donations',pop:'pops'};
+const SH_MAP={rep:'reports',sl:'setlists',img:'artImg'};
+const SY={id:'',api:null,pass:'',admOK:false,hasAdmin:null,ready:false,empty:false,epoch:0,since:0,synced:{},busy:false,timer:0,err:'',lastOk:0,again:false,pendRender:false};
+const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+const lsSet=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}};
+function syIdFrom(x){x=String(x||'').trim();const m=x.match(/\/s\/([A-Za-z0-9_-]+)\/(exec|dev)/);if(m)return m[1];return /^[A-Za-z0-9_-]{30,}$/.test(x)?x:''}
+function syLoad(){try{const q=new URLSearchParams(location.search).get('s');if(q&&syIdFrom(q))lsSet(KEY+'.sync',syIdFrom(q))}catch(e){}
+  SY.id=lsGet(KEY+'.sync')||SYNC_DEFAULT||'';SY.api=SY.id?'https://script.google.com/macros/s/'+SY.id+'/exec':null;
+  SY.pass=lsGet(KEY+'.adm')||'';SY.epoch=Number(lsGet(KEY+'.ep')||0);const ov=lsGet(KEY+'.syncapi');if(ov){SY.api=ov;SY.id=SY.id||'local-test'}}
+function syShare(){return location.href.split(/[?#]/)[0]+(SY.id&&SY.id!==SYNC_DEFAULT?'?s='+SY.id:'')}
+async function syPost(q){const ac=new AbortController();const t=setTimeout(()=>ac.abort(),20000);
+  try{const r=await fetch(SY.api,{method:'POST',body:JSON.stringify(q),signal:ac.signal});const j=await r.json();return j}finally{clearTimeout(t)}}
+function syDocs(){const d={};SH_WHOLE.forEach(k=>{if(S[k]!==undefined)d[k]=S[k]});
+  Object.entries(SH_COLL).forEach(([ns,k])=>(S[k]||[]).forEach(x=>{if(x&&x.id)d[ns+'/'+x.id]=x}));
+  Object.entries(SH_MAP).forEach(([ns,k])=>Object.entries(S[k]||{}).forEach(([id,v])=>{if(v!=null)d[ns+'/'+id]=v}));return d}
+function syGet(k){const i=k.indexOf('/');if(i<0)return S[k];const ns=k.slice(0,i),id=k.slice(i+1);
+  if(SH_COLL[ns])return (S[SH_COLL[ns]]||[]).find(x=>x.id===id);if(SH_MAP[ns])return (S[SH_MAP[ns]]||{})[id];return undefined}
+function syApply(k,v,del){const i=k.indexOf('/');if(i<0){if(!del)S[k]=v;return}const ns=k.slice(0,i),id=k.slice(i+1);
+  if(SH_COLL[ns]){const a=S[SH_COLL[ns]]=S[SH_COLL[ns]]||[];const j=a.findIndex(x=>x.id===id);if(del){if(j>=0)a.splice(j,1)}else if(j>=0)a[j]=v;else a.push(v);return}
+  if(SH_MAP[ns]){const m=S[SH_MAP[ns]]=S[SH_MAP[ns]]||{};if(del)delete m[id];else m[id]=v}}
+const syMine=k=>k.indexOf('/')>=0||SY.admOK; // この端末から書いてよいもの
+function sySort(){(S.pops||[]).sort((a,b)=>a.t-b.t);(S.donations||[]).sort((a,b)=>b.at-a.at)}
+function syRender(){const a=document.activeElement;if(a&&a.matches&&a.matches('input,textarea,select')){SY.pendRender=true;return}SY.pendRender=false;renderAll();if(UI.am)renderAM()}
+document.addEventListener('focusout',()=>setTimeout(()=>{if(SY.pendRender)syRender()},50));
+function syKick(ms){if(!SY.api)return;clearTimeout(SY.timer);SY.timer=setTimeout(syCycle,ms)}
+function syPersonalReset(){const keep={me:S.me,nick:S.nick};S=Object.assign(initState(),keep);ensureSL();UI.sub=[];UI.tab='home';closeSheet();if(!UI.amBoot)UI.onb={step:1,sel:[],notify:true};S.seenIntro=true;renderOnb()}
+function syFull(docs){ // サーバーの内容で、共有の部分をまるごと置きかえる
+  Object.values(SH_COLL).forEach(k=>S[k]=[]);Object.values(SH_MAP).forEach(k=>S[k]={});SY.synced={};
+  docs.forEach(x=>{if(x.d)return;syApply(x.k,x.v,false);SY.synced[x.k]=JSON.stringify(x.v)});
+  sySort();(S.pops||[]).forEach(p=>POPSEEN&&POPSEEN.add(p.id));ensureSL()}
+async function syCycle(){
+  if(!SY.api)return;if(SY.busy){SY.again=true;return}SY.busy=true;SY.again=false;
+  let puts=[],cur={};
+  try{
+    if(SY.ready){const docs=syDocs();for(const k in docs){if(!syMine(k))continue;const st=JSON.stringify(docs[k]);cur[k]=st;if(st!==SY.synced[k])puts.push({k,v:docs[k]})}
+      for(const k in SY.synced){if(k.indexOf('/')>=0&&!(k in docs))puts.push({k,d:1})}}
+    const r=await syPost({op:'sync',epoch:SY.epoch,since:SY.ready?SY.since:0,puts,pass:SY.admOK?SY.pass:''});
+    if(!r||!r.ok){if(r&&r.err==='admin'){SY.admOK=false;lsSet(KEY+'.adm',null);SY.ready=false;toastApp('運営の合言葉','もう一度入れてください')}throw new Error((r&&r.err)||'error')}
+    SY.err='';SY.lastOk=Date.now();
+    if(r.epoch!==SY.epoch){const had=SY.epoch;SY.epoch=r.epoch;lsSet(KEY+'.ep',String(r.epoch));SY.ready=false;SY.since=0;if(had)syPersonalReset();SY.again=true;return}
+    if(!SY.ready){
+      if(!r.docs.length){SY.empty=true;if(SY.admOK){SY.ready=true;SY.synced={};SY.again=true}}
+      else{SY.empty=false;syFull(r.docs);SY.ready=true;SY.since=r.now;try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}syRender()}
+    }else{
+      puts.forEach(p=>{if(p.d)delete SY.synced[p.k];else SY.synced[p.k]=cur[p.k]});
+      let ch=false;
+      r.docs.forEach(x=>{const k=x.k;if(syMine(k)){const now=syGet(k);const st=now===undefined?undefined:JSON.stringify(now);if(st!==SY.synced[k])return}
+        syApply(k,x.v,!!x.d);if(x.d)delete SY.synced[k];else SY.synced[k]=JSON.stringify(x.v);ch=true});
+      SY.since=r.now;
+      if(ch){sySort();try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}syRender();checkPops()}
+    }
+  }catch(e){SY.err=String(e&&e.message||e)}
+  finally{SY.busy=false;if(UI.adTab==='demo'&&$('#admin'))renderAdmin();syKick(SY.again?200:(document.hidden?15000:4000))}
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)syKick(0)});
+async function syStart(){if(!SY.api)return;
+  try{const st=await syPost({op:'status'});if(st&&st.ok){SY.hasAdmin=st.hasAdmin;if(SY.pass){const c=await syPost({op:'checkAdmin',pass:SY.pass});SY.admOK=!!(c&&c.ok);if(!SY.admOK)lsSet(KEY+'.adm',null)}}}catch(e){SY.err=String(e.message||e)}
+  renderAdmin();syKick(0)}
+function adLogin(){const first=SY.hasAdmin===false;
+  return `<div class="ad-top"><h1>運営ダッシュボード</h1><span style="font-size:12px;opacity:.7;font-weight:700">${EVENT.name}</span><div class="ck"><button class="adclose only-mobile" data-act="closeAdmin">スマホ画面に戻る</button></div></div>
+  <div class="ad-body"><div class="ad-card" style="max-width:440px"><h3>${first?'運営の合言葉を決める':'運営の合言葉'}</h3><div class="hint">${first?'この運営画面に入るための合言葉を決めてください（4文字以上）。決めた合言葉を知っている人だけが、進行やお知らせを操作できます。':'運営画面は、みんなのスマホとつながっています。運営の合言葉を入れてください。'}</div>
+  <div class="field"><label for="ad-pass">合言葉</label><input class="inp" id="ad-pass" type="password" autocomplete="current-password"></div>
+  <div class="bts"><button class="abtn p" data-act="adLogin">${first?'この合言葉にする':'入る'}</button></div>${SY.err?`<div class="hint" style="color:var(--accent);margin-top:8px">つながりませんでした：${esc(SY.err)}</div>`:''}</div></div>`}
+function adSyncCard(){
+  if(!SY.api)return `<div class="ad-card ad-wide"><h3>みんなのスマホで同期する</h3><div class="hint">いまはこの端末の中だけで動いています。Googleスプレッドシートにつなぐと、運営画面の操作や投稿が、デモを開いている全員のスマホに数秒で届きます。</div>
+    <div class="field"><label for="sy-url">Apps Script のウェブアプリURL</label><input class="inp" id="sy-url" placeholder="https://script.google.com/macros/s/……/exec"></div><div class="bts"><button class="abtn p" data-act="sySet">つなぐ</button></div></div>`;
+  const ago=SY.lastOk?Math.round((Date.now()-SY.lastOk)/1000):null;
+  return `<div class="ad-card ad-wide"><h3>みんなのスマホで同期中</h3>
+    <div class="evtog"><span>状態</span><b style="color:${SY.err?'var(--accent)':'#14804A'}">${SY.err?'● つながっていません（'+esc(SY.err)+'）':SY.ready?'● つながっています':'● 準備中…'}${!SY.err&&ago!=null?`<span class="small" style="font-weight:500"> ・ ${ago}秒前に更新</span>`:''}</b></div>
+    <div class="hint" style="margin-top:10px">このリンクを知り合いに送ると、同じデモにつながります。運営画面は合言葉を知っている人しか操作できません。</div>
+    <div class="row" style="gap:8px;margin-top:6px"><input class="inp" readonly value="${esc(syShare())}" style="font-size:12.5px" aria-label="共有リンク"><button class="abtn o" style="white-space:nowrap;flex:none" data-act="syCopy">コピー</button><button class="abtn o" style="white-space:nowrap;flex:none" data-act="syLine">LINEで送る</button></div>
+    <div class="bts" style="margin-top:12px"><button class="abtn o" data-act="syOff">この端末だけ同期をやめる</button></div></div>`}
+
 /* ===================== 投稿の削除・見守り ===================== */
-const isMine=p=>p.by==='u'&&(p.mine||p.name==='あなた');
+const isMine=p=>p.by==='u'&&(p.uid?p.uid===S.me:(p.mine||p.name==='あなた'));
 const NG_WORDS=['転売','譲ります','譲渡','定価以上','高額','死ね','殺す','http'];
 const ngHit=p=>NG_WORDS.find(w=>(p.text||'').includes(w));
 const HIDE_R={face:'お客さんの顔がはっきり写っている',ad:'宣伝・転売・スパム',bad:'ほかの人が不快になる内容',rule:'会場のルールに合わない内容',other:'その他'};
@@ -983,9 +1061,9 @@ const TIERS=[{min:10000,k:'t4',name:'スペシャル',en:'SPECIAL SUPPORTER'},{m
 const tierOf=v=>TIERS.find(t=>v>=t.min);
 const SAMPLE_SUP=[{n:'みどりの丘商店会',v:30000,m:'今年もよろしく！'},{n:'そらまめ',v:3000},{n:'こうへい',v:5000},{n:'mii',v:3000},{n:'ゆう',v:1000},{n:'はるか',v:1000},{n:'りな',v:2000},{n:'けんじ',v:1000},{n:'たけし',v:500},{n:'ぽんた',v:500},{n:'あおい',v:500},{n:'なつ',v:500},{n:'しゅん',v:500},{n:'さき',v:500},{n:'もも',v:500},{n:'匿名',v:3000,anon:1},{n:'匿名',v:1000,anon:1},{n:'匿名',v:500,anon:1}];
 const SAMPLE_LINE=['みどりの丘商店会','Soramame','こうへい','mii🍓','Yu','はるか','RINA','けんじ','たけし','ぽんた','aoi','夏','しゅん','さき','もも','佐藤 健','yoshiko','KENTA'];
-function donRecords(){const sm=SAMPLE_SUP.map((x,i)=>({at:EVENT.open+5+i*9,line:SAMPLE_LINE[i]||'ゲスト',v:x.v,show:!x.anon,nick:x.anon?'':x.n,m:x.m||''})).reverse();return (S.donations||[]).concat(sm)}
+function donRecords(){(S.donations||[]).sort((a,b)=>b.at-a.at);const sm=SAMPLE_SUP.map((x,i)=>({at:EVENT.open+5+i*9,line:SAMPLE_LINE[i]||'ゲスト',v:x.v,show:!x.anon,nick:x.anon?'':x.n,m:x.m||''})).reverse();return (S.donations||[]).concat(sm)}
 function supWall(){
-  const mine=[];S.supporters.map(x=>typeof x==='string'?{n:x,v:500}:x).forEach(x=>{const f=x.anon?null:mine.find(y=>y.n===x.n&&!y.anon);if(f){f.v+=x.v;if(x.m)f.m=x.m}else mine.push({...x,me:1})}); // 同じ名前は合計して1つに
+  const mine=[];(S.donations||[]).map(x=>x.show?{n:x.nick||x.line,v:x.v,m:x.m,me:x.uid===S.me}:{n:'匿名',v:x.v,anon:1,me:x.uid===S.me}).forEach(x=>{const f=x.anon?null:mine.find(y=>y.n===x.n&&!y.anon);if(f){f.v+=x.v;if(x.m)f.m=x.m;if(x.me)f.me=1}else mine.push({...x})}); // 同じ名前は合計して1つに
   const all=mine.concat(SAMPLE_SUP);
   const by=k=>all.filter(x=>tierOf(x.v).k===k);
   const sp=by('t4'),gd=by('t3'),sv=by('t2'),nm=by('t1');
@@ -999,10 +1077,10 @@ function supWall(){
   ${nm.length?`<div><div class="tl">SUPPORTER</div><div class="sp-nm">${nm.map(x=>`<span class="${x.me?'me':''} ${x.anon?'anon':''}">${esc(x.n)}</span>`).join('')}</div></div>`:''}
   </div>`;
 }
-const ME_LINE='たかはし ゆうき'; // デモ用：LINEの表示名（本番はLINEログインで自動取得）
+const myName=()=>(S.nick||'').trim()||'ゲスト'+String(S.me||'').slice(-3); // デモ用：表示名（本番はLINEの名前を自動取得）
 function donateForm(v){const d=UI.draft;const show=d.show!==false;const t=tierOf(v);
   return `<div style="margin-top:14px"><button class="toggle" data-act="toggleShow"><div><b style="font-weight:700">サポーターの壁に名前を載せる</b><div class="small">${show?`<span class="tierb ${t.k}">${t.name}</span> として表示されます`:'壁には「匿名」と表示されます'}</div></div><span class="tg ${show?'on':''}"></span></button></div>
-  ${show?`<div class="field" style="margin-top:12px"><label for="f-nick">壁に載せる名前</label><input class="inp" id="f-nick" data-bind="nick" placeholder="${esc(ME_LINE)}（空欄ならLINEの名前）" value="${esc(d.nick||'')}"></div>${v>=10000?`<div class="field"><label for="f-msg">ひとことメッセージ（任意）</label><input class="inp" id="f-msg" data-bind="smsg" maxlength="30" placeholder="例：来年も楽しみにしてます！" value="${esc(d.smsg||'')}"></div>`:''}`:''}
+  ${show?`<div class="field" style="margin-top:12px"><label for="f-nick">壁に載せる名前</label><input class="inp" id="f-nick" data-bind="nick" placeholder="${esc(myName())}（空欄ならLINEの名前）" value="${esc(d.nick||'')}"></div>${v>=10000?`<div class="field"><label for="f-msg">ひとことメッセージ（任意）</label><input class="inp" id="f-msg" data-bind="smsg" maxlength="30" placeholder="例：来年も楽しみにしてます！" value="${esc(d.smsg||'')}"></div>`:''}`:''}
   <div class="small" style="margin:12px 0 14px;display:flex;gap:6px;align-items:flex-start"><span style="flex:none">🔒</span><span>壁に載せるかどうかにかかわらず、応援の記録（LINEの名前・金額・日時）は運営だけが確認できます。お礼や収支の報告に使います。</span></div>`}
 function vSupport(){const c=crowd();const goal=500000;
   return `<div class="pad"><div class="card" style="padding:18px;background:var(--accent-soft);border:0"><div class="disp" style="font-size:19px">来年もここで、鳴らしたい。</div><p style="font-size:14px;line-height:1.8;margin-top:8px">そよかぜ SOUND PARKは、地域のボランティアと小さな運営チームで作っています。いただいた応援は、会場費・機材費・来年の開催に使い、終了後に報告します。</p></div>
@@ -1048,6 +1126,7 @@ function renderSheet(){
       ${['food','drink','goods'].includes(sh.cat)?`<div class="sec"><div class="sec-h"><h2>このお店の投稿</h2><span class="small num">${taggedPosts(sh.id).length}件</span></div>${taggedPosts(sh.id).length?taggedPosts(sh.id).map(miniPost).join(''):'<p class="small">まだ投稿はありません。投稿するときにお店をタグ付けすると、ここに載ります。</p>'}</div>`:''}`}}
   else if(s.type==='compose'){const d=UI.draft.post=UI.draft.post||{text:'',x:true,img:null};
     html=h('投稿する','写真とひとことをタイムラインに')+`<label class="card" for="f-photo" style="display:grid;place-items:center;aspect-ratio:4/3;overflow:hidden;cursor:pointer;margin-bottom:12px;background:var(--line)">${d.img?`<img src="${d.img}" alt="" style="width:100%;height:100%;object-fit:cover">`:`<div style="text-align:center;font-weight:800">${IC.cam.replace('<svg','<svg width="36" height="36"')}<div>写真を選ぶ・撮る</div><div class="small">選ばなければデモ用の写真を使います</div></div>`}</label><input type="file" id="f-photo" accept="image/*" hidden>
+    <div class="field"><label for="f-myname">表示する名前</label><input class="inp" id="f-myname" data-bind="myname" maxlength="16" placeholder="${esc(myName())}" value="${esc(UI.draft.myname!=null?UI.draft.myname:(S.nick||''))}"></div>
     <div class="field"><label for="f-post">ひとこと</label><textarea class="inp" id="f-post" data-bind="post">${esc(d.text)}</textarea></div>
     ${tagPicker('c')}
     <button class="toggle" data-act="toggleX" style="margin-top:10px"><div><b style="font-weight:800">Xにも投稿する</b><div class="small">#${EVENT.tag} 入りでXの投稿画面を開きます</div></div><span class="tg ${d.x?'on':''}"></span></button>
@@ -1131,11 +1210,12 @@ function renderAll(){
 function forceAdmin(){const a=document.activeElement;if(a&&$('#admin').contains(a)&&a.blur)a.blur();renderAdmin()}
 function renderAdmin(){
   const el=$('#admin');const a=document.activeElement;if(a&&el.contains(a)&&a.matches('input,textarea,select'))return;
+  if(SY.api&&!SY.admOK){el.innerHTML=adLogin();return}
   const tabs=[['run','進行'],['cast','配信'],['banner','バナー'],['goods','グッズ'],['post','投稿'],['artists','アーティスト'],['shop','出店者'],['desk','受付・お店'],['faq','Q&A'],['stats','集計'],['demo','デモ']];
   let body='';
   if(UI.adTab==='run')body=adRun();else if(UI.adTab==='cast')body=adCast();else if(UI.adTab==='game')body=adGame();else if(UI.adTab==='post')body=adPost();else if(UI.adTab==='banner')body=adBanner();else if(UI.adTab==='faq')body=adFaq();else if(UI.adTab==='goods')body=adGoods();else if(UI.adTab==='artists')body=adArtists();else if(UI.adTab==='shop')body=adShop();else if(UI.adTab==='desk')body=adDesk();else if(UI.adTab==='stats')body=adStats();else body=adDemo();
   const sc=el.scrollTop;
-  el.innerHTML=`<div class="ad-top"><h1>運営ダッシュボード</h1><span style="font-size:12px;opacity:.7;font-weight:700">${EVENT.name}</span><div class="ck">デモ時刻 <b class="js-clock num">${fmt(nowMin())}</b>${S.clock.speed!==1?`<span class="badge y">×${S.clock.speed}</span>`:''}${S.clock.paused?'<span class="badge">停止中</span>':''}<button class="adclose only-mobile" data-act="closeAdmin">スマホ画面に戻る</button></div></div>
+  el.innerHTML=`<div class="ad-top"><h1>運営ダッシュボード</h1><span style="font-size:12px;opacity:.7;font-weight:700">${EVENT.name}</span><div class="ck">${SY.api?`<span class="badge ${SY.err?'':'g'}" title="みんなのスマホとの同期">${SY.err?'同期エラー':'同期中'}</span>`:''}デモ時刻 <b class="js-clock num">${fmt(nowMin())}</b>${S.clock.speed!==1?`<span class="badge y">×${S.clock.speed}</span>`:''}${S.clock.paused?'<span class="badge">停止中</span>':''}<button class="adclose only-mobile" data-act="closeAdmin">スマホ画面に戻る</button></div></div>
   <div class="ad-tabs">${tabs.map(([k,n])=>{const c=k==='post'?S.posts.filter(needsCheck).length:0;return `<button class="${UI.adTab===k?'on':''}" data-act="adTab" data-t="${k}">${n}${c?` <span class="mflag" style="margin:0 0 0 2px">${c}</span>`:''}</button>`}).join('')}</div>
   <div class="ad-body">${body}</div>`;
   {const t=el.querySelector('.ad-top'),tb=el.querySelector('.ad-tabs');if(t&&tb)tb.style.top=(t.offsetHeight-1)+'px'}
@@ -1277,8 +1357,8 @@ function adStats(){const c=crowd();const v=voteCounts();const top=ARTISTS.slice(
   <div style="overflow-x:auto"><table class="dtab"><thead><tr><th>日時</th><th>LINEの名前</th><th style="text-align:right">金額</th><th>壁の表示</th><th>メッセージ</th></tr></thead><tbody>${donRecords().map(r=>`<tr><td class="num">${fmt(r.at)}</td><td><b>${esc(r.line)}</b></td><td class="num" style="text-align:right">${yen(r.v)}</td><td>${r.show?esc(r.nick):'<span class="tierb t1">匿名</span>'}</td><td class="small">${esc(r.m||'')}</td></tr>`).join('')}</tbody></table></div>
   <div class="bts" style="margin-top:12px"><button class="abtn o" data-act="adDonCsv">CSVで書き出す</button></div></div>
   <div class="ad-card"><h3>お店ごとのスタンプ（例）</h3>${SHOPS.filter(s=>s.stamp).map((s,i)=>{const n=Math.round(sinceOpen()*(1.2+rng(s.id)()*1.6))+(S.stamps[s.id]?1:0);return `<div class="evtog"><span>${esc(s.name)}</span><b class="num">${n}</b></div>`}).join('')}<div class="hint" style="margin-top:8px">出店者への報告にそのまま使えます。</div></div>`}
-function adDemo(){return `<div class="ad-card"><h3>このデモについて</h3><div class="hint">架空のフェス「そよかぜ SOUND PARK 2027」で、イベントアプリの機能を体験できるデモです。データはこの端末だけに保存されます。</div><button class="abtn o" data-act="intro">デモの見方を表示</button></div>
-  <div class="ad-card"><h3>リセット</h3><div class="hint">スタンプ・ポイント・投稿・時刻などを最初の状態に戻します。</div><button class="abtn p" data-act="reset">デモを最初からにする</button></div>
+function adDemo(){return `${adSyncCard()}<div class="ad-card"><h3>このデモについて</h3><div class="hint">架空のフェス「そよかぜ SOUND PARK 2027」で、イベントアプリの機能を体験できるデモです。${SY.api?'推し・スタンプ・ポイントなどは各自のスマホに、進行・お知らせ・投稿などはみんなで共有して保存されます。':'データはこの端末だけに保存されます。'}</div><button class="abtn o" data-act="intro">デモの見方を表示</button></div>
+  <div class="ad-card"><h3>リセット</h3><div class="hint">スタンプ・ポイント・投稿・時刻などを最初の状態に戻します。${SY.api?'同期中は、つながっている全員のデモが最初からになります。':''}</div><button class="abtn p" data-act="reset">デモを最初からにする</button></div>
   <div class="ad-card"><h3>本番での構成</h3><div class="hint" style="margin:0">画面：GitHub Pages ／ データ：Firebase（同時1,000人想定）／ 入口：LINEミニアプリ ／ 応援：Stripe ／ X：投稿ボタン＋リスト埋め込み</div></div>`}
 
 /* ===================== トースト ===================== */
@@ -1297,7 +1377,7 @@ function defSL(){const o={};const ex={a6:['EN. ラストオーダー'],a1:['EN. 
   ARTISTS.forEach(a=>{const g=a.songs;if(['a5','a10','a11','a15'].includes(a.id))return; /* デモ用：まだ未入力の組 */o[a.id]={songs:[g[1]||g[0],g[0],'新曲（初披露）'].concat(g.slice(2)).concat(ex[a.id]||[]),at:Date.now()}});return o}
 function ensureSL(){if(!S.faq)S.faq=defFaq();if(!S.gstock)S.gstock=defStock();if(!S.wish)S.wish=[];if(!S.banners)S.banners=defBanners();if(S.autoBn===undefined)S.autoBn=true;if(!S.setlists)S.setlists=defSL();if(!S.slPub){S.slPub={};ARTISTS.forEach(a=>{if(slEnded(a.id))S.slPub[a.id]=1})}}
 function checkSL(){let ch=false;ARTISTS.forEach(a=>{const sl=S.setlists[a.id];if(!sl||!sl.songs.length||S.slPub[a.id]||!slEnded(a.id))return;S.slPub[a.id]=1;ch=true;
-  if(S.favA.includes(a.id))popAll('setlist',a.name+'のセットリストが公開されました','おつかれさまでした！ 今日のセトリをチェックしよう',{a:'openArtist',id:a.id},a.id)});
+  if(S.favA.includes(a.id))popLocal('setlist',a.name+'のセットリストが公開されました','おつかれさまでした！ 今日のセトリをチェックしよう',{a:'openArtist',id:a.id},a.id)});
   if(ch)commit()}
 function setlistHTML(aid){const sl=S.setlists[aid];if(!sl||!sl.songs.length)return'';const x=artistSlot(aid);
   if(!slEnded(aid))return `<div class="sec"><div class="sec-h"><h2>今日のセットリスト</h2></div><div class="sl-lock"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><div><b>出番が終わったら公開されます</b><div class="small">${x?fmt(eff(x.sg.id,x.k).e)+' ごろ公開予定 ・ ネタバレ防止のため演奏中は非公開':''}</div></div></div></div>`;
@@ -1404,7 +1484,7 @@ const bnDestName=d=>{const f=BN_DEST().find(x=>x[0]===d);return f?f[1]:'なし'}
 /* ===================== 出演者用ページ ===================== */
 // 運営が出演者ごとに招待リンクを送る → 出演者は自分のスマホで開いて、自分のセトリと投稿だけを入力できる
 const artKey=aid=>String(hash('soyokaze-artist-'+aid)%900000+100000);
-const artLink=aid=>location.href.split(/[?#]/)[0]+'?artist='+aid+'&k='+artKey(aid);
+const artLink=aid=>location.href.split(/[?#]/)[0]+'?artist='+aid+'&k='+artKey(aid)+(SY.id&&SY.id!==SYNC_DEFAULT?'&s='+SY.id:'');
 function amOpen(aid){const sl=(S.setlists||{})[aid];UI.am={aid,rows:(sl?sl.songs:[]).map(t=>{const en=/^EN[.．\s]/i.test(t);return{t:en?t.replace(/^EN[.．\s]*/i,''):t,en}}),post:'',dirty:false};if(!UI.am.rows.length)UI.am.rows=[{t:'',en:false}];renderAM()}
 function amStatus(aid){const x=artistSlot(aid);if(!x)return'';const st=slotState(x.sg.id,x.k);return st==='past'?'<span class="stpill pub">● 公開中</span>':st==='live'?'<span class="stpill live">● 演奏中（まだ非公開）</span>':'<span class="stpill wait">出番が終わると自動で公開</span>'}
 function renderAM(){const w=$('#artWrap');const m=UI.am;if(!m){w.innerHTML='';return}const _bd=w.querySelector('#am .bd');const _st=_bd?_bd.scrollTop:0;setTimeout(()=>{const nb=w.querySelector('#am .bd');if(nb)nb.scrollTop=_st},0);
@@ -1459,6 +1539,7 @@ setInterval(svTick,1000);
 // 運営や時間で起きたお知らせは S.pops に積み、開いている全員の画面の上部に出す
 const POP_KIND={notice:'お知らせ',fav:'推しの出番',stage:'ステージ',game:'ゲーム',post:'タイムライン',shop:'マップ',setlist:'セットリスト'};
 var POPSEEN=new Set((S.pops||[]).map(p=>p.id));
+function popLocal(kind,title,body,act,av){if(S.notifyOn!==false)showPop({id:nid(),t:Date.now(),kind,title,body,act:act||{a:'openNotices'},av:av||''})}
 function popAll(kind,title,body,act,av){
   S.pops=(S.pops||[]).concat({id:nid(),t:Date.now(),kind,title,body,act:act||{a:'openNotices'},av:av||''}).slice(-15);
 }
@@ -1549,6 +1630,16 @@ const ACT={
  adGcWait(d){S.gcrowd=Object.assign({lv:0,wait:0},S.gcrowd,{wait:Number(d.v),at:nowMin()});commit()},
  adGsz(d){S.gstock=S.gstock||defStock();const x=S.gstock[d.id]=S.gstock[d.id]||{st:'ok'};x.sz=x.sz||{};const cur=x.sz[d.z]||'ok';x.sz[d.z]=cur==='ok'?'few':cur==='few'?'out':'ok';if(x.sz[d.z]==='ok')delete x.sz[d.z];commit()},
  faqAsk(){toastApp('LINEで質問する','本番では、そよかぜSP公式アカウントのトークが開きます')},
+ async adLogin(){const pass=($('#ad-pass')||{}).value||'';if(pass.length<4){toastApp('合言葉','4文字以上で入れてください');return}
+   try{if(SY.hasAdmin===false){const r=await syPost({op:'setAdmin',pass});if(!r.ok&&r.err!=='exists'){toastApp('合言葉','決められませんでした');return}SY.hasAdmin=true}
+     const c=await syPost({op:'checkAdmin',pass});if(!c.ok){toastApp('合言葉',c.err==='wait'?'しばらく待ってからもう一度':'合言葉がちがいます');return}
+     SY.pass=pass;SY.admOK=true;lsSet(KEY+'.adm',pass);if(SY.empty){SY.ready=true;SY.synced={}}renderAdmin();syKick(0);toastApp('運営画面','入りました')}catch(e){toastApp('つながりません',String(e.message||e))}},
+ async sySet(){const id=syIdFrom(($('#sy-url')||{}).value);if(!id){toastApp('URL','Apps Scriptの「ウェブアプリ」のURLを貼ってください');return}
+   SY.api='https://script.google.com/macros/s/'+id+'/exec';try{const st=await syPost({op:'status'});if(!st||!st.ok)throw new Error('応答がありません')}catch(e){SY.api=null;toastApp('つながりませんでした','URLとデプロイの設定（全員がアクセス可）を確認してください');return}
+   lsSet(KEY+'.sync',id);syLoad();SY.ready=false;SY.synced={};SY.admOK=false;await syStart();toastApp('つながりました','運営の合言葉を決めてください')},
+ syCopy(){const u=syShare();(navigator.clipboard?navigator.clipboard.writeText(u):Promise.reject()).then(()=>toastApp('リンクをコピーしました','知り合いに送ってください')).catch(()=>prompt('このリンクを送ってください',u))},
+ syLine(){const a=document.createElement('a');a.href='https://line.me/R/share?text='+encodeURIComponent('フェスアプリのデモです。スマホで開いて触ってみてください！\n'+syShare());a.target='_blank';a.rel='noopener';document.body.appendChild(a);a.click();a.remove()},
+ syOff(){lsSet(KEY+'.sync',null);lsSet(KEY+'.adm',null);lsSet(KEY+'.ep',null);SY.api=null;SY.id='';SY.admOK=false;SY.ready=false;clearTimeout(SY.timer);try{history.replaceState(null,'',location.href.split('?')[0])}catch(e){}renderAdmin();toastApp('同期をやめました','この端末だけで動きます')},
  cfmAsk(d){UI.cfm=d.k;cfmRender();clearTimeout(UI.cfmT);UI.cfmT=setTimeout(()=>{if(UI.cfm===d.k){UI.cfm=null;cfmRender()}},6000)},
  cfmCancel(){UI.cfm=null;cfmRender()},
  adUndoDel(){const u=UI.lastDel;if(!u)return;S.posts.push(u.p);if(u.h)S.hidden[u.p.id]=u.h;if(u.r){S.reports=S.reports||{};S.reports[u.p.id]=u.r}if(u.l)S.likes[u.p.id]=u.l;UI.lastDel=null;commit();toastApp('元に戻しました','')},
@@ -1565,7 +1656,7 @@ const ACT={
  adModDel(d){const p=S.posts.find(x=>x.id===d.id);if(!p)return;UI.lastDel={p:JSON.parse(JSON.stringify(p)),h:S.hidden[p.id],r:(S.reports||{})[p.id],l:S.likes[p.id],at:Date.now()};UI.cfm=null;removePost(d.id);commit();toastApp('投稿を削除しました','「元に戻す」で取り消せます')},
  toggleX(){UI.draft.post.x=!UI.draft.post.x;renderSheet()},
  postSend(){const d=UI.draft.post;const text=(d.text||'').trim()||'最高の一日！';
-   const p={id:nid(),by:'u',name:'あなた',mine:1,at:nowMin(),text,img:d.img||'a'+(1+hash(text)%15),x:d.x,tags:(d.tags||[]).slice()};S.posts.push(p);d.tags=[];d.tq='';
+   S.nick=(UI.draft.myname!=null?UI.draft.myname:S.nick||'').trim();const p={id:nid(),by:'u',name:myName(),uid:S.me,at:nowMin(),text,img:d.img||'a'+(1+hash(text)%15),x:d.x,tags:(d.tags||[]).slice()};S.posts.push(p);d.tags=[];d.tq='';
    if(d.x){const url='https://x.com/intent/tweet?text='+encodeURIComponent(text+'\n')+'&hashtags='+encodeURIComponent(EVENT.tag);const el=document.createElement('a');el.href=url;el.target='_blank';el.rel='noopener';document.body.appendChild(el);el.click();el.remove()}
    closeSheet();UI.tab='tl';UI.sub=[];UI.tlTab='all';toastApp('投稿しました',d.x?'Xの投稿画面も開きました（本番は写真も一緒に渡せます）':'タイムラインに載りました');commit()},
  claim(d){openSheet({type:'claim',id:d.id})},
@@ -1574,9 +1665,9 @@ const ACT={
  quizAns(d){const q=S.quiz;if(q.phase!=='open'||q.answers[q.qid]!=null)return;q.answers[q.qid]=Number(d.i);commit()},
  vote(d){if(S.vote)return;S.vote=d.id;toastApp('投票しました',AR[d.id].name+'に1票');commit()},
  donate(d){openSheet({type:'donate',v:Number(d.v)})},
- donateDo(d){const v=Number(d.v);S.myDonate+=v;const show=UI.draft.show!==false;const n=(UI.draft.nick||'').trim()||ME_LINE;const m=v>=10000?(UI.draft.smsg||'').trim():'';
-   S.donations=(S.donations||[]);S.donations.unshift({id:nid(),at:nowMin(),line:ME_LINE,v,show,nick:show?n:'',m:show?m:''});
-   S.supporters.unshift(show?{n,v,m}:{n:'匿名',v,anon:1});
+ donateDo(d){const v=Number(d.v);S.myDonate+=v;const show=UI.draft.show!==false;const n=(UI.draft.nick||'').trim()||myName();const m=v>=10000?(UI.draft.smsg||'').trim():'';
+   S.donations=(S.donations||[]);S.donations.unshift({id:nid(),at:nowMin(),line:myName(),uid:S.me,v,show,nick:show?n:'',m:show?m:''});
+   
    UI.draft.smsg='';UI.draft.show=true;closeSheet();toastApp('ありがとうございます！',yen(v)+'の応援が届きました');commit()},
  toggleShow(){UI.draft.show=UI.draft.show===false;renderSheet()},
  adDonCsv(){const rows=[['日時','LINEの名前','金額','壁の表示','メッセージ']].concat(donRecords().map(r=>[fmt(r.at),r.line,r.v,r.show?r.nick:'匿名',r.m||'']));
@@ -1641,7 +1732,8 @@ const ACT={
  adStamp(d){if(S.stamps[d.id])return;S.stamps[d.id]=nowMin();const sh=SHOPS.find(s=>s.id===d.id);addPt('スタンプ：'+sh.name,1);commit()},
  adClaim(d){S.claimed[d.id]=1;if(UI.sheet&&UI.sheet.type==='claim')closeSheet();toastApp('特典','「'+REWARDS.find(r=>r.id===d.id).name+'」を受け取りました');commit()},
  adUseCoupon(d){S.usedCoupons[d.id]=1;commit()},
- reset(){UI.tlTab='all';USE={ms:0,asks:0,next:0,force:Date.now()};useSet(USE);S=initState();ensureSL();S.seenIntro=true;S.seenIntro2=true;UI.sub=[];UI.tab='home';UI.map.init=false;closeSheet();commit();toastApp('デモ','最初の状態に戻しました');if(window.innerWidth<1080)$('#admin').classList.remove('open');UI.onb={step:1,sel:[],notify:true};renderOnb()}
+ async reset(){if(SY.api&&SY.admOK){try{const r=await syPost({op:'reset',pass:SY.pass});if(!r.ok)throw new Error(r.err);SY.epoch=r.epoch;lsSet(KEY+'.ep',String(r.epoch));SY.ready=true;SY.synced={};SY.since=0}catch(e){toastApp('リセットできませんでした',String(e.message||e));return}}
+  UI.tlTab='all';USE={ms:0,asks:0,next:0,force:Date.now()};useSet(USE);S=Object.assign(initState(),{me:S.me,nick:S.nick});ensureSL();S.seenIntro=true;S.seenIntro2=true;UI.sub=[];UI.tab='home';UI.map.init=false;closeSheet();commit();toastApp('デモ','最初の状態に戻しました');if(window.innerWidth<1080)$('#admin').classList.remove('open');UI.onb={step:1,sel:[],notify:true};renderOnb()}
 };
 
 /* ===================== イベント結線 ===================== */
@@ -1651,6 +1743,7 @@ document.addEventListener('input',e=>{const el=e.target;const b=el.dataset&&el.d
   if(!b)return;
   if(b.startsWith('fq.')&&UI.adDraft.faq){UI.adDraft.faq[b.slice(3)]=el.value;if(b==='fq.aud')forceAdmin();return}
   if(b.startsWith('bn.')&&UI.adDraft.bn){const k=b.slice(3);UI.adDraft.bn[k]=el.value;if(k==='dest'){forceAdmin();return}const pv=$('#bnPrev');if(pv)pv.innerHTML=bannerHTML(UI.adDraft.bn,'tabindex="-1"');return}
+  if(b==='myname'){UI.draft.myname=el.value;return}
   if(b==='faqq'){UI.faqq=el.value;const r=$('#faqList');if(r)r.innerHTML=faqHTML('v',UI.faqq);return}
   if(b==='tagq'){const c=el.dataset.c;tagObj(c).tq=el.value;const r=document.getElementById('tagres-'+c);if(r)r.innerHTML=tagResHTML(c);return}
   if(b==='search'){UI.q=el.value;const r=$('#sresults');if(r)r.innerHTML=searchResults();return}
@@ -1681,7 +1774,7 @@ function tick(){
   const m=Math.floor(n);
   if(m!==lastMin){lastMin=m;
     // 推しの出番30分前通知
-    STAGES.forEach(sg=>SLOTS[sg.id].forEach((s,k)=>{if(!S.favA.includes(s[0]))return;const t=eff(sg.id,k);const key=sg.id+k;if(!S.notified[key]&&n>=t.s-30&&n<t.s){S.notified[key]=1;popAll('fav',`${AR[s[0]].name}の出番まであと${Math.round(t.s-n)}分！`,`${sg.name} ${fmt(t.s)}〜 そろそろ移動しよう`,{a:'openArtist',id:s[0]},s[0]);save()}}));
+    STAGES.forEach(sg=>SLOTS[sg.id].forEach((s,k)=>{if(!S.favA.includes(s[0]))return;const t=eff(sg.id,k);const key=sg.id+k;if(!S.notified[key]&&n>=t.s-30&&n<t.s){S.notified[key]=1;popLocal('fav',`${AR[s[0]].name}の出番まであと${Math.round(t.s-n)}分！`,`${sg.name} ${fmt(t.s)}〜 そろそろ移動しよう`,{a:'openArtist',id:s[0]},s[0]);save()}}));
     const sub=UI.sub[UI.sub.length-1];const a=document.activeElement;const typing=a&&a.matches&&a.matches('input,textarea,select');
     if(!typing&&((!sub&&['home','tt'].includes(UI.tab))||(sub&&['mission','support','vote','artist'].includes(sub.v))))renderApp();
     if(!typing&&['run','stats','game'].includes(UI.adTab))renderAdmin();
@@ -1694,6 +1787,7 @@ setInterval(tick,1000);
 /* ===================== 起動 ===================== */
 renderAll();
 (function(){const q=new URLSearchParams(location.search);const aid=q.get('artist');if(aid&&AR[aid]&&q.get('k')===artKey(aid)){setTimeout(()=>{ensureSL();amOpen(aid)},50);UI.amBoot=1}})();
+syLoad();setTimeout(syStart,100);
 if(!S.seenIntro&&!UI.amBoot){S.seenIntro=true;save();UI.onb={step:1,sel:[],notify:true};renderOnb()}
 (function waitQR(){if(typeof qrcode==='function'){if(UI.tab==='me'||UI.sheet)renderAll();return}setTimeout(waitQR,400)})();
 
